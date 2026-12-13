@@ -1,0 +1,148 @@
+const express = require('express'), { Pool } = require('pg'), bcrypt = require('bcryptjs');
+const jwt = require('jsonwebtoken'), cookieParser = require('cookie-parser'), path = require('path');
+
+const SECRET = process.env.JWT_SECRET;
+const ADMIN = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
+const PAY = process.env.PAY_INFO || 'Escríbenos por WhatsApp para coordinar el pago.';
+if (!SECRET) { console.error('Falta la variable JWT_SECRET'); process.exit(1); }
+
+// ===== EDITA AQUÍ: servicios y precios (planes: 1, 3 y 6 meses) =====
+const PLANS = [1, 3, 6];
+const SERVICES = [
+  { id: 'netflix', name: 'Netflix', color: '#D81F26', prices: [14000, 42000, 80000] },
+  { id: 'disney', name: 'Disney+', color: '#1B4DB1', prices: [10000, 27000, 54000] },
+  { id: 'max', name: 'Max', color: '#5B2EC7', prices: [10000, 27000, 54000] },
+  { id: 'prime', name: 'Prime Video', color: '#0F8FD6', prices: [10000, 27000, 54000] },
+  { id: 'spotify', name: 'Spotify', color: '#1FA855', prices: [13000, 35000, 72000] },
+  { id: 'youtube', name: 'YouTube Premium', color: '#E02B2B', prices: [15000, 40000] }
+];
+// =====================================================================
+
+const url = process.env.DATABASE_URL || '';
+const pool = new Pool({ connectionString: url, ssl: /\.render\.com/.test(url) ? { rejectUnauthorized: false } : false });
+const app = express();
+app.set('trust proxy', 1);
+app.use(express.json({ limit: '200kb' }));
+app.use(cookieParser());
+app.use((q, r, n) => { r.set('X-Content-Type-Options', 'nosniff'); r.set('Cache-Control', 'no-store'); n(); });
+
+const wrap = f => (req, res, next) => f(req, res, next).catch(e => { console.error(e); res.status(500).json({ error: 'Error del servidor' }); });
+const auth = (req, res, next) => {
+  try { const p = jwt.verify(req.cookies.t, SECRET); req.u = { id: p.id, email: p.email, admin: p.email === ADMIN }; next(); }
+  catch { res.status(401).json({ error: 'Inicia sesión' }); }
+};
+const isAdmin = (req, res, next) => req.u.admin ? next() : res.status(403).json({ error: 'No autorizado' });
+const setTok = (req, res, u) => res.cookie('t', jwt.sign({ id: u.id, email: u.email }, SECRET, { expiresIn: '14d' }),
+  { httpOnly: true, sameSite: 'lax', secure: req.secure, maxAge: 14 * 864e5 });
+const hits = new Map();
+const limit = (req, res, next) => {
+  const k = req.ip, n = (hits.get(k) || 0) + 1; hits.set(k, n);
+  setTimeout(() => hits.set(k, Math.max(0, (hits.get(k) || 1) - 1)), 15 * 60 * 1000);
+  n > 20 ? res.status(429).json({ error: 'Demasiados intentos. Espera unos minutos.' }) : next();
+};
+
+app.post('/api/register', limit, wrap(async (req, res) => {
+  const email = String(req.body.email || '').trim().toLowerCase(), pw = String(req.body.password || '');
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) || email.length > 120) return res.status(400).json({ error: 'Correo inválido' });
+  if (pw.length < 8 || pw.length > 100) return res.status(400).json({ error: 'La contraseña debe tener mínimo 8 caracteres' });
+  const hash = await bcrypt.hash(pw, 10);
+  try {
+    const { rows: [u] } = await pool.query('INSERT INTO users(email,pass) VALUES($1,$2) RETURNING id,email', [email, hash]);
+    setTok(req, res, u); res.json({ ok: 1 });
+  } catch (e) { if (e.code === '23505') return res.status(400).json({ error: 'Ese correo ya está registrado' }); throw e; }
+}));
+
+app.post('/api/login', limit, wrap(async (req, res) => {
+  const email = String(req.body.email || '').trim().toLowerCase(), pw = String(req.body.password || '');
+  const { rows: [u] } = await pool.query('SELECT id,email,pass FROM users WHERE email=$1', [email]);
+  if (!u || !(await bcrypt.compare(pw, u.pass))) return res.status(401).json({ error: 'Correo o contraseña incorrectos' });
+  setTok(req, res, u); res.json({ ok: 1 });
+}));
+
+app.post('/api/logout', (req, res) => { res.clearCookie('t'); res.json({ ok: 1 }); });
+app.get('/api/me', auth, (req, res) => res.json({ email: req.u.email, admin: req.u.admin }));
+
+app.get('/api/catalog', wrap(async (req, res) => {
+  const { rows } = await pool.query("SELECT service,count(*)::int n FROM accounts WHERE status='available' GROUP BY service");
+  const st = Object.fromEntries(rows.map(r => [r.service, r.n]));
+  res.json({ plans: PLANS, pay: PAY, services: SERVICES.map(s => ({ ...s, stock: st[s.id] || 0 })) });
+}));
+
+app.post('/api/orders', auth, wrap(async (req, res) => {
+  const items = Array.isArray(req.body.items) ? req.body.items.slice(0, 20) : [];
+  const clean = []; let total = 0;
+  for (const i of items) {
+    const s = SERVICES.find(x => x.id === i.id), q = Number(i.qty), p = Number(i.plan);
+    if (!s || !Number.isInteger(q) || q < 1 || q > 5 || !Number.isInteger(p) || p < 0 || s.prices[p] == null)
+      return res.status(400).json({ error: 'Carrito inválido' });
+    clean.push({ id: s.id, plan: p, qty: q }); total += s.prices[p] * q; // el precio siempre se calcula aquí
+  }
+  if (!clean.length) return res.status(400).json({ error: 'El carrito está vacío' });
+  const ref = String(req.body.ref || '').slice(0, 80);
+  const { rows: [o] } = await pool.query('INSERT INTO orders(user_id,items,total,ref) VALUES($1,$2,$3,$4) RETURNING id',
+    [req.u.id, JSON.stringify(clean), total, ref]);
+  res.json({ id: o.id });
+}));
+
+app.get('/api/orders', auth, wrap(async (req, res) => {
+  const { rows } = await pool.query(
+    "SELECT id,items,total,status,created,CASE WHEN status='paid' THEN delivered END AS delivered FROM orders WHERE user_id=$1 ORDER BY id DESC", [req.u.id]);
+  res.json({ orders: rows });
+}));
+
+app.get('/api/admin/summary', auth, isAdmin, wrap(async (req, res) => {
+  const { rows } = await pool.query(
+    "SELECT o.id,o.items,o.total,o.ref,o.created,u.email FROM orders o JOIN users u ON u.id=o.user_id WHERE o.status='pending' ORDER BY o.id");
+  res.json({ pending: rows });
+}));
+
+app.post('/api/admin/accounts', auth, isAdmin, wrap(async (req, res) => {
+  const svc = SERVICES.find(s => s.id === req.body.service);
+  if (!svc) return res.status(400).json({ error: 'Servicio inválido' });
+  const lines = String(req.body.lines || '').split('\n').map(l => l.trim()).filter(Boolean).slice(0, 500);
+  let added = 0;
+  for (const l of lines) {
+    const i = l.indexOf(':'); if (i < 1 || i === l.length - 1) continue;
+    await pool.query('INSERT INTO accounts(service,login,secret) VALUES($1,$2,$3)', [svc.id, l.slice(0, i).trim(), l.slice(i + 1).trim()]);
+    added++;
+  }
+  res.json({ added });
+}));
+
+app.post('/api/admin/orders/:id/approve', auth, isAdmin, wrap(async (req, res) => {
+  const id = Number(req.params.id); if (!Number.isInteger(id)) return res.status(400).json({ error: 'Pedido inválido' });
+  const c = await pool.connect();
+  try {
+    await c.query('BEGIN');
+    const { rows: [o] } = await c.query("SELECT * FROM orders WHERE id=$1 AND status='pending' FOR UPDATE", [id]);
+    if (!o) { await c.query('ROLLBACK'); return res.status(404).json({ error: 'Pedido no encontrado o ya procesado' }); }
+    const out = [];
+    for (const i of o.items) {
+      const s = SERVICES.find(x => x.id === i.id);
+      const { rows } = await c.query("SELECT id,login,secret FROM accounts WHERE service=$1 AND status='available' ORDER BY id LIMIT $2 FOR UPDATE SKIP LOCKED", [i.id, i.qty]);
+      if (rows.length < i.qty) { await c.query('ROLLBACK'); return res.status(409).json({ error: 'Stock insuficiente de ' + s.name }); }
+      for (const a of rows) {
+        await c.query("UPDATE accounts SET status='sold',order_id=$1 WHERE id=$2", [o.id, a.id]);
+        out.push({ name: s.name, months: PLANS[i.plan], login: a.login, secret: a.secret });
+      }
+    }
+    await c.query("UPDATE orders SET status='paid',delivered=$1 WHERE id=$2", [JSON.stringify(out), o.id]);
+    await c.query('COMMIT'); res.json({ ok: 1 });
+  } catch (e) { await c.query('ROLLBACK').catch(() => {}); throw e; } finally { c.release(); }
+}));
+
+app.post('/api/admin/orders/:id/reject', auth, isAdmin, wrap(async (req, res) => {
+  await pool.query("UPDATE orders SET status='rejected' WHERE id=$1 AND status='pending'", [Number(req.params.id)]);
+  res.json({ ok: 1 });
+}));
+
+app.get('/', (q, r) => r.sendFile(path.join(__dirname, 'index.html')));
+
+(async () => {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS users(id SERIAL PRIMARY KEY, email TEXT UNIQUE NOT NULL, pass TEXT NOT NULL, created TIMESTAMPTZ DEFAULT now());
+    CREATE TABLE IF NOT EXISTS accounts(id SERIAL PRIMARY KEY, service TEXT NOT NULL, login TEXT NOT NULL, secret TEXT NOT NULL, status TEXT DEFAULT 'available', order_id INT);
+    CREATE TABLE IF NOT EXISTS orders(id SERIAL PRIMARY KEY, user_id INT NOT NULL, items JSONB NOT NULL, total INT NOT NULL, ref TEXT, status TEXT DEFAULT 'pending', delivered JSONB, created TIMESTAMPTZ DEFAULT now());
+  `);
+  app.listen(process.env.PORT || 3000, () => console.log('Tienda lista'));
+})().catch(e => { console.error(e); process.exit(1); });

@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Netflix.inc – Cuentas de entretenimiento</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;800&family=DM+Sans:wght@400;500;700&display=swap">
+<style>
+:root{--bg:#F3F1FA;--surface:#fff;--ink:#1E1B3A;--muted:#5E5A7D;--line:#DDD8F0;--brand:#5B3DF5;--brand-ink:#fff;--amber:#FFB400;--amber-ink:#2A1E00}
+@media (prefers-color-scheme:dark){:root{--bg:#15122B;--surface:#201C3D;--ink:#EFEDFB;--muted:#A9A4CC;--line:#352F60;--brand:#8B74FF;--brand-ink:#12102A;color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 'DM Sans',system-ui,sans-serif;padding-bottom:40px}
+.wrap{max-width:1040px;margin:0 auto;padding:0 20px}
+header{display:flex;justify-content:space-between;align-items:center;padding:20px 0;flex-wrap:wrap;gap:10px}
+.logo{font:800 22px 'Bricolage Grotesque',system-ui,sans-serif}.logo b{color:var(--brand)}
+nav a{color:var(--ink);font-weight:500;text-decoration:none;margin-left:16px;border-bottom:2px solid var(--amber)}
+h1,h2{font-family:'Bricolage Grotesque',system-ui,sans-serif;letter-spacing:-.01em}
+h1{font-size:clamp(32px,6vw,52px);line-height:1.05;margin:20px 0 8px}
+.muted{color:var(--muted)}
+.layout{display:grid;grid-template-columns:1fr;gap:20px;align-items:start}
+@media(min-width:900px){.layout{grid-template-columns:1fr 340px}}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:14px}
+.card,.box{background:var(--surface);border:1px solid var(--line);border-radius:18px;padding:18px;display:flex;flex-direction:column;gap:12px;margin-bottom:14px}
+.card{margin:0}.narrow{max-width:420px;margin:30px auto}
+.top{display:flex;gap:12px;align-items:center}.top h3{margin:0}
+.chip{width:46px;height:46px;border-radius:14px;display:grid;place-items:center;color:#fff;font:800 20px 'Bricolage Grotesque',sans-serif}
+.plans{display:grid;gap:6px}
+.plans button{font:inherit;font-size:13px;border:1px solid var(--line);background:transparent;color:var(--ink);border-radius:10px;padding:8px 4px;cursor:pointer}
+.plans button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.row{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.price{font:800 24px 'Bricolage Grotesque',sans-serif}
+.add{font:inherit;font-weight:700;border:0;border-radius:12px;padding:10px 16px;background:var(--brand);color:var(--brand-ink);cursor:pointer}
+.add.on{background:transparent;color:var(--brand);box-shadow:inset 0 0 0 2px var(--brand)}
+.add:disabled{opacity:.4;cursor:not-allowed}.wide{width:100%}
+input,select,textarea{font:inherit;width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink)}
+.line{display:flex;gap:8px;align-items:center;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--line)}
+.line.col{flex-direction:column;align-items:flex-start}
+.x{border:1px solid var(--line);background:transparent;color:var(--ink);border-radius:8px;width:28px;height:28px;cursor:pointer}
+.tot{font-size:18px;display:flex;justify-content:space-between}
+.badge{font-size:13px;padding:2px 10px;border-radius:999px;background:var(--amber);color:var(--amber-ink)}
+.badge.paid{background:#1FA855;color:#fff}.badge.rejected{background:#C0392B;color:#fff}
+.cred{border:1px dashed var(--brand);border-radius:12px;padding:10px 12px;margin-top:8px}
+code{font-size:15px;word-break:break-all}
+#toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 18px;border-radius:12px;opacity:0;pointer-events:none;transition:opacity .2s;max-width:90%}
+#toast.show{opacity:1}
+button:focus-visible,a:focus-visible,input:focus-visible{outline:3px solid var(--amber);outline-offset:2px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header><div class="logo">Netflix<b>.inc</b></div><nav id="nav"></nav></header>
+  <main id="app"></main>
+</div>
+<div id="toast" role="status"></div>
+<script>
+const $ = s => document.querySelector(s);
+const h = (t, a = {}, ...c) => {
+  const e = document.createElement(t);
+  for (const k in a) { if (a[k] == null || a[k] === false) continue;
+    if (k.startsWith('on')) e.addEventListener(k.slice(2), a[k]); else e.setAttribute(k, a[k]); }
+  c.flat().forEach(x => e.append(x instanceof Node ? x : document.createTextNode(x ?? '')));
+  return e;
+};
+const app = (...c) => $('#app').replaceChildren(...c.flat().filter(Boolean));
+const fmt = n => '$' + n.toLocaleString('es-CO');
+const api = async (p, body) => {
+  const r = await fetch('/api' + p, body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  let d = {}; try { d = await r.json(); } catch {}
+  if (!r.ok) throw new Error(d.error || 'Error'); return d;
+};
+let me = null, cat = null, cart = [], sel = {};
+try { cart = JSON.parse(localStorage.getItem('cart') || '[]'); } catch {}
+const save = () => { try { localStorage.setItem('cart', JSON.stringify(cart)); } catch {} };
+const toast = m => { const t = $('#toast'); t.textContent = m; t.className = 'show'; setTimeout(() => t.className = '', 3500); };
+const guard = f => async (...a) => { try { await f(...a); } catch (e) { toast(e.message); } };
+const svc = id => cat.services.find(s => s.id === id);
+const price = (id, p) => svc(id).prices[p];
+const total = () => cart.reduce((t, i) => t + price(i.id, i.plan) * i.qty, 0);
+const months = m => m + (m > 1 ? ' meses' : ' mes');
+const itemsTxt = it => it.map(i => `${svc(i.id).name} ${months(cat.plans[i.plan])} ×${i.qty}`).join(', ');
+
+function nav() {
+  const links = [h('a', { href: '#/' }, 'Tienda')];
+  if (me) {
+    links.push(h('a', { href: '#/cuenta' }, 'Mi cuenta'));
+    if (me.admin) links.push(h('a', { href: '#/admin' }, 'Admin'));
+    links.push(h('a', { href: '#/', onclick: guard(async () => { await api('/logout', {}); me = null; route(); }) }, 'Salir'));
+  } else links.push(h('a', { href: '#/entrar' }, 'Entrar'));
+  $('#nav').replaceChildren(...links);
+}
+
+function shop() {
+  const grid = h('div', { class: 'grid' }, cat.services.map(s => {
+    const p = sel[s.id] ?? 0;
+    return h('div', { class: 'card' },
+      h('div', { class: 'top' }, h('div', { class: 'chip', style: 'background:' + s.color }, s.name[0]),
+        h('div', {}, h('h3', {}, s.name), h('small', { class: 'muted' }, s.stock > 0 ? s.stock + ' disponibles' : 'Agotado'))),
+      h('div', { class: 'plans', style: `grid-template-columns:repeat(${s.prices.length},1fr)` },
+        s.prices.map((_, i) => h('button', { 'aria-pressed': String(p === i), onclick: () => { sel[s.id] = i; shop2(); } }, months(cat.plans[i])))),
+      h('div', { class: 'row' }, h('div', { class: 'price' }, fmt(s.prices[p])),
+        h('button', { class: 'add', disabled: s.stock < 1, onclick: () => { const i = cart.find(x => x.id === s.id && x.plan === p); i ? i.qty++ : cart.push({ id: s.id, plan: p, qty: 1 }); save(); shop2(); } }, 'Agregar')));
+  }));
+  return h('div', { class: 'layout' }, grid, cartBox());
+}
+const shop2 = () => app(h('h1', {}, 'Tu entretenimiento favorito, activo hoy mismo.'), shop());
+
+function cartBox() {
+  if (!cart.length) return h('div', { class: 'box' }, h('h2', {}, 'Tu carrito'), h('p', { class: 'muted' }, 'Aún no has agregado nada.'));
+  const ref = h('input', { placeholder: 'Referencia o nota de tu pago', maxlength: '80' });
+  return h('div', { class: 'box' }, h('h2', {}, 'Tu carrito'),
+    cart.map(i => h('div', { class: 'line' },
+      h('span', {}, `${svc(i.id).name} · ${months(cat.plans[i.plan])} ×${i.qty}`), h('b', {}, fmt(price(i.id, i.plan) * i.qty)),
+      h('span', {}, h('button', { class: 'x', onclick: () => { i.qty--; if (i.qty < 1) cart = cart.filter(z => z !== i); save(); shop2(); } }, '−'),
+        h('button', { class: 'x', onclick: () => { if (i.qty < 5) i.qty++; save(); shop2(); } }, '+')))),
+    h('div', { class: 'tot' }, 'Total', h('b', {}, fmt(total()))),
+    h('p', { class: 'muted' }, cat.pay), ref,
+    h('button', { class: 'add wide', onclick: guard(async () => {
+      if (!me) { location.hash = '#/entrar'; return; }
+      await api('/orders', { items: cart, ref: ref.value }); cart = []; save();
+      toast('Pedido creado. Lo verificamos y activamos tu servicio.'); location.hash = '#/cuenta';
+    }) }, 'Crear pedido'));
+}
+
+function login() {
+  const em = h('input', { type: 'email', placeholder: 'Correo', autocomplete: 'email' });
+  const pw = h('input', { type: 'password', placeholder: 'Contraseña (mínimo 8)', autocomplete: 'current-password' });
+  const go = p => guard(async () => { await api(p, { email: em.value, password: pw.value }); me = await api('/me'); location.hash = '#/cuenta'; });
+  app(h('div', { class: 'box narrow' }, h('h2', {}, 'Entrar o crear cuenta'), em, pw,
+    h('div', { class: 'row' }, h('button', { class: 'add', onclick: go('/login') }, 'Entrar'), h('button', { class: 'add on', onclick: go('/register') }, 'Crear cuenta'))));
+}
+
+async function account() {
+  if (!me) { location.hash = '#/entrar'; return; }
+  const { orders } = await api('/orders');
+  const st = { pending: 'Pendiente de verificación', paid: 'Pagado', rejected: 'Rechazado' };
+  app(h('h2', {}, 'Mis pedidos'), orders.length ? orders.map(o => h('div', { class: 'box' },
+    h('div', {}, h('b', {}, 'Pedido #' + o.id + ' '), h('span', { class: 'badge ' + o.status }, st[o.status])),
+    h('p', { class: 'muted' }, itemsTxt(o.items) + ' — ' + fmt(o.total)),
+    (o.delivered || []).map(d => h('div', { class: 'cred' }, h('b', {}, d.name + ' · ' + months(d.months)),
+      h('div', {}, 'Usuario: ', h('code', {}, d.login)), h('div', {}, 'Clave: ', h('code', {}, d.secret)))))) : h('p', { class: 'muted' }, 'Todavía no tienes pedidos.'));
+}
+
+async function admin() {
+  if (!me || !me.admin) { location.hash = '#/'; return; }
+  const d = await api('/admin/summary');
+  const sv = h('select', {}, cat.services.map(s => h('option', { value: s.id }, s.name)));
+  const ta = h('textarea', { rows: '5', placeholder: 'usuario:clave (una cuenta por línea)' });
+  app(h('div', { class: 'box' }, h('h2', {}, 'Cargar stock'), sv, ta,
+      h('button', { class: 'add', onclick: guard(async () => { const r = await api('/admin/accounts', { service: sv.value, lines: ta.value }); toast(r.added + ' cuentas cargadas'); route(); }) }, 'Cargar')),
+    h('div', { class: 'box' }, h('h2', {}, 'Stock disponible'), cat.services.map(s => h('div', { class: 'line' }, h('span', {}, s.name), h('b', {}, String(s.stock))))),
+    h('div', { class: 'box' }, h('h2', {}, 'Pedidos por verificar'), d.pending.length ? d.pending.map(o => h('div', { class: 'line col' },
+      h('b', {}, `#${o.id} · ${o.email} · ${fmt(o.total)}`), h('span', { class: 'muted' }, itemsTxt(o.items) + ' · ref: ' + (o.ref || '—')),
+      h('div', { class: 'row' },
+        h('button', { class: 'add', onclick: guard(async () => { await api(`/admin/orders/${o.id}/approve`, {}); toast('Entregado'); route(); }) }, 'Aprobar y entregar'),
+        h('button', { class: 'add on', onclick: guard(async () => { await api(`/admin/orders/${o.id}/reject`, {}); route(); }) }, 'Rechazar')))) : h('p', { class: 'muted' }, 'No hay pedidos pendientes.')));
+}
+
+async function route() {
+  try {
+    cat = await api('/catalog'); nav();
+    const r = location.hash || '#/';
+    if (r === '#/entrar') login(); else if (r === '#/cuenta') await account(); else if (r === '#/admin') await admin(); else shop2();
+  } catch (e) { toast(e.message); }
+}
+(async () => { try { me = await api('/me'); } catch { me = null; } route(); addEventListener('hashchange', route); })();
+</script>
+</body>
+</html>
