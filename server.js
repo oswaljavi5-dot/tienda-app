@@ -117,9 +117,12 @@ app.post('/api/admin/accounts', auth, isAdmin, wrap(async (req, res) => {
   if (!svc) return res.status(400).json({ error: 'Servicio inválido' });
   const lines = String(req.body.lines || '').split('\n').map(l => l.trim()).filter(Boolean).slice(0, 500);
   let added = 0;
-  for (const l of lines) {
-    const i = l.indexOf(':'); if (i < 1 || i === l.length - 1) continue;
-    await pool.query('INSERT INTO accounts(service,login,secret) VALUES($1,$2,$3)', [svc.id, enc(l.slice(0, i).trim()), enc(l.slice(i + 1).trim())]);
+  for (const raw of lines) {
+    // formato: usuario:clave | perfil | pin   (perfil y pin son opcionales)
+    const [cred, profile = '', pin = ''] = raw.split('|').map(x => x.trim());
+    const i = cred.indexOf(':'); if (i < 1 || i === cred.length - 1) continue;
+    await pool.query('INSERT INTO accounts(service,login,secret,profile,pin) VALUES($1,$2,$3,$4,$5)',
+      [svc.id, enc(cred.slice(0, i).trim()), enc(cred.slice(i + 1).trim()), profile ? enc(profile.slice(0, 40)) : null, pin ? enc(pin.slice(0, 20)) : null]);
     added++;
   }
   res.json({ added });
@@ -135,12 +138,12 @@ app.post('/api/admin/orders/:id/approve', auth, isAdmin, wrap(async (req, res) =
     const out = [];
     for (const i of o.items) {
       const s = SERVICES.find(x => x.id === i.id);
-      const { rows } = await c.query("SELECT id,login,secret FROM accounts WHERE service=$1 AND status='available' ORDER BY id LIMIT $2 FOR UPDATE SKIP LOCKED", [i.id, i.qty]);
+      const { rows } = await c.query("SELECT id,login,secret,profile,pin FROM accounts WHERE service=$1 AND status='available' ORDER BY id LIMIT $2 FOR UPDATE SKIP LOCKED", [i.id, i.qty]);
       if (rows.length < i.qty) { await c.query('ROLLBACK'); return res.status(409).json({ error: 'Stock insuficiente de ' + s.name }); }
       for (const a of rows) {
         await c.query("UPDATE accounts SET status='sold',order_id=$1 WHERE id=$2", [o.id, a.id]);
         const ex = new Date(); ex.setMonth(ex.getMonth() + PLANS[i.plan]);
-        out.push({ name: s.name, months: PLANS[i.plan], login: dec(a.login), secret: dec(a.secret), expires: ex.toISOString() });
+        out.push({ name: s.name, months: PLANS[i.plan], login: dec(a.login), secret: dec(a.secret), profile: a.profile ? dec(a.profile) : '', pin: a.pin ? dec(a.pin) : '', expires: ex.toISOString() });
       }
     }
     await c.query("UPDATE orders SET status='paid',paid_at=now(),delivered=$1 WHERE id=$2", [JSON.stringify({ e: enc(JSON.stringify(out)) }), o.id]);
@@ -162,6 +165,8 @@ app.get('/', (q, r) => r.sendFile(path.join(__dirname, 'index.html')));
     CREATE TABLE IF NOT EXISTS orders(id SERIAL PRIMARY KEY, user_id INT NOT NULL, items JSONB NOT NULL, total INT NOT NULL, ref TEXT, status TEXT DEFAULT 'pending', delivered JSONB, created TIMESTAMPTZ DEFAULT now());
   `);
   await pool.query('ALTER TABLE orders ADD COLUMN IF NOT EXISTS paid_at TIMESTAMPTZ');
+  await pool.query('ALTER TABLE accounts ADD COLUMN IF NOT EXISTS profile TEXT');
+  await pool.query('ALTER TABLE accounts ADD COLUMN IF NOT EXISTS pin TEXT');
   // Cifra lo que haya quedado guardado sin cifrar de versiones anteriores
   const { rows: plain } = await pool.query("SELECT id,login,secret FROM accounts WHERE login NOT LIKE 'enc:%' OR secret NOT LIKE 'enc:%'");
   for (const a of plain) await pool.query('UPDATE accounts SET login=$1,secret=$2 WHERE id=$3', [enc(dec(a.login)), enc(dec(a.secret)), a.id]);

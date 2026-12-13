@@ -201,14 +201,14 @@ async function account() {
     h('p', { class: 'muted' }, itemsTxt(o.items) + ' — ' + fmt(o.total)),
     o.status === 'pending' ? h('a', { class: 'add', href: waLink(o), target: '_blank', rel: 'noopener', style: 'text-decoration:none;text-align:center' }, 'Enviar captura de pago por WhatsApp') : null,
     (o.delivered || []).map(d => h('div', { class: 'cred' }, h('b', {}, d.name + ' · ' + months(d.months)),
-      h('div', {}, 'Usuario: ', h('code', {}, d.login)), h('div', {}, 'Clave: ', h('code', {}, d.secret)), expiry(o, d))))) : h('p', { class: 'muted' }, 'Todavía no tienes pedidos.'));
+      h('div', {}, 'Usuario: ', h('code', {}, d.login)), h('div', {}, 'Clave: ', h('code', {}, d.secret)), d.profile ? h('div', {}, 'Perfil: ', h('code', {}, d.profile)) : null, d.pin ? h('div', {}, 'PIN: ', h('code', {}, d.pin)) : null, expiry(o, d))))) : h('p', { class: 'muted' }, 'Todavía no tienes pedidos.'));
 }
 
 async function admin() {
   if (!me || !me.admin) { location.hash = '#/'; return; }
   const d = await api('/admin/summary');
   const sv = h('select', {}, cat.services.map(s => h('option', { value: s.id }, s.name)));
-  const ta = h('textarea', { rows: '5', placeholder: 'usuario:clave (una cuenta por línea)' });
+  const ta = h('textarea', { rows: '5', placeholder: 'usuario:clave | perfil | pin  (una cuenta por línea; perfil y pin son opcionales)\nEjemplo: correo@mail.com:clave123 | Perfil 2 | 4821' });
   app(h('div', { class: 'box' }, h('h2', {}, 'Cargar stock'), sv, ta,
       h('button', { class: 'add', onclick: guard(async () => { const r = await api('/admin/accounts', { service: sv.value, lines: ta.value }); toast(r.added + ' cuentas cargadas'); route(); }) }, 'Cargar')),
     h('div', { class: 'box' }, h('h2', {}, 'Stock disponible'), cat.services.map(s => h('div', { class: 'line' }, h('span', {}, s.name), h('b', {}, String(s.stock))))),
