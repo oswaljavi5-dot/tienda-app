@@ -6,6 +6,22 @@ const ADMIN = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
 const PAY = process.env.PAY_INFO || 'Escríbenos por WhatsApp para coordinar el pago.';
 if (!SECRET) { console.error('Falta la variable JWT_SECRET'); process.exit(1); }
 
+// Cifrado AES-256-GCM de usuarios y claves guardados (ENC_KEY = 64 caracteres hexadecimales)
+const crypto = require('crypto');
+const KEY = process.env.ENC_KEY ? Buffer.from(process.env.ENC_KEY, 'hex') : null;
+if (!KEY || KEY.length !== 32) { console.error('Falta ENC_KEY (64 caracteres hexadecimales)'); process.exit(1); }
+const enc = t => {
+  const iv = crypto.randomBytes(12), c = crypto.createCipheriv('aes-256-gcm', KEY, iv);
+  const d = Buffer.concat([c.update(String(t), 'utf8'), c.final()]);
+  return 'enc:' + Buffer.concat([iv, c.getAuthTag(), d]).toString('base64');
+};
+const dec = t => {
+  if (typeof t !== 'string' || !t.startsWith('enc:')) return t; // datos antiguos sin cifrar
+  const b = Buffer.from(t.slice(4), 'base64'), d = crypto.createDecipheriv('aes-256-gcm', KEY, b.subarray(0, 12));
+  d.setAuthTag(b.subarray(12, 28));
+  return Buffer.concat([d.update(b.subarray(28)), d.final()]).toString('utf8');
+};
+
 // ===== EDITA AQUÍ: servicios y precios (planes: 1, 3 y 6 meses) =====
 const PLANS = [1, 3, 6];
 const SERVICES = [
@@ -87,7 +103,7 @@ app.post('/api/orders', auth, wrap(async (req, res) => {
 app.get('/api/orders', auth, wrap(async (req, res) => {
   const { rows } = await pool.query(
     "SELECT id,items,total,status,created,CASE WHEN status='paid' THEN delivered END AS delivered FROM orders WHERE user_id=$1 ORDER BY id DESC", [req.u.id]);
-  res.json({ orders: rows });
+  res.json({ orders: rows.map(o => ({ ...o, delivered: o.delivered ? (Array.isArray(o.delivered) ? o.delivered : JSON.parse(dec(o.delivered.e))) : null })) });
 }));
 
 app.get('/api/admin/summary', auth, isAdmin, wrap(async (req, res) => {
@@ -103,7 +119,7 @@ app.post('/api/admin/accounts', auth, isAdmin, wrap(async (req, res) => {
   let added = 0;
   for (const l of lines) {
     const i = l.indexOf(':'); if (i < 1 || i === l.length - 1) continue;
-    await pool.query('INSERT INTO accounts(service,login,secret) VALUES($1,$2,$3)', [svc.id, l.slice(0, i).trim(), l.slice(i + 1).trim()]);
+    await pool.query('INSERT INTO accounts(service,login,secret) VALUES($1,$2,$3)', [svc.id, enc(l.slice(0, i).trim()), enc(l.slice(i + 1).trim())]);
     added++;
   }
   res.json({ added });
@@ -123,10 +139,11 @@ app.post('/api/admin/orders/:id/approve', auth, isAdmin, wrap(async (req, res) =
       if (rows.length < i.qty) { await c.query('ROLLBACK'); return res.status(409).json({ error: 'Stock insuficiente de ' + s.name }); }
       for (const a of rows) {
         await c.query("UPDATE accounts SET status='sold',order_id=$1 WHERE id=$2", [o.id, a.id]);
-        out.push({ name: s.name, months: PLANS[i.plan], login: a.login, secret: a.secret });
+        const ex = new Date(); ex.setMonth(ex.getMonth() + PLANS[i.plan]);
+        out.push({ name: s.name, months: PLANS[i.plan], login: dec(a.login), secret: dec(a.secret), expires: ex.toISOString() });
       }
     }
-    await c.query("UPDATE orders SET status='paid',delivered=$1 WHERE id=$2", [JSON.stringify(out), o.id]);
+    await c.query("UPDATE orders SET status='paid',paid_at=now(),delivered=$1 WHERE id=$2", [JSON.stringify({ e: enc(JSON.stringify(out)) }), o.id]);
     await c.query('COMMIT'); res.json({ ok: 1 });
   } catch (e) { await c.query('ROLLBACK').catch(() => {}); throw e; } finally { c.release(); }
 }));
@@ -144,5 +161,11 @@ app.get('/', (q, r) => r.sendFile(path.join(__dirname, 'index.html')));
     CREATE TABLE IF NOT EXISTS accounts(id SERIAL PRIMARY KEY, service TEXT NOT NULL, login TEXT NOT NULL, secret TEXT NOT NULL, status TEXT DEFAULT 'available', order_id INT);
     CREATE TABLE IF NOT EXISTS orders(id SERIAL PRIMARY KEY, user_id INT NOT NULL, items JSONB NOT NULL, total INT NOT NULL, ref TEXT, status TEXT DEFAULT 'pending', delivered JSONB, created TIMESTAMPTZ DEFAULT now());
   `);
+  await pool.query('ALTER TABLE orders ADD COLUMN IF NOT EXISTS paid_at TIMESTAMPTZ');
+  // Cifra lo que haya quedado guardado sin cifrar de versiones anteriores
+  const { rows: plain } = await pool.query("SELECT id,login,secret FROM accounts WHERE login NOT LIKE 'enc:%' OR secret NOT LIKE 'enc:%'");
+  for (const a of plain) await pool.query('UPDATE accounts SET login=$1,secret=$2 WHERE id=$3', [enc(dec(a.login)), enc(dec(a.secret)), a.id]);
+  const { rows: old } = await pool.query("SELECT id,delivered FROM orders WHERE jsonb_typeof(delivered)='array'");
+  for (const o of old) await pool.query('UPDATE orders SET delivered=$1 WHERE id=$2', [JSON.stringify({ e: enc(JSON.stringify(o.delivered)) }), o.id]);
   app.listen(process.env.PORT || 3000, () => console.log('Tienda lista'));
 })().catch(e => { console.error(e); process.exit(1); });

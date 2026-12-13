@@ -72,6 +72,10 @@ code{font-size:15px;word-break:break-all}
 .steps b{font:800 20px 'Bricolage Grotesque',sans-serif;color:var(--ink)}
 .fab{position:fixed;left:16px;right:16px;bottom:calc(16px + env(safe-area-inset-bottom,0px));z-index:5;border:0;border-radius:16px;padding:15px;font:700 16px 'DM Sans',sans-serif;background:var(--acc);color:var(--acc-ink);box-shadow:0 12px 30px -8px rgba(232,65,47,.6)}
 @media(min-width:960px){.fab{display:none}}
+.exp{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:8px}
+.wa{position:fixed;right:16px;bottom:calc(84px + env(safe-area-inset-bottom,0px));width:56px;height:56px;border-radius:50%;background:#25D366;display:grid;place-items:center;box-shadow:0 8px 24px -6px rgba(0,0,0,.45);z-index:6;transition:transform .15s}
+.wa:hover{transform:scale(1.07)}.wa svg{width:30px;height:30px;fill:#fff}
+@media(min-width:960px){.wa{bottom:24px;right:24px}}
 footer{padding:50px 0 20px;color:var(--mut);font-size:14px;text-align:center}
 #toast{position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 18px;border-radius:12px;opacity:0;pointer-events:none;transition:opacity .2s;max-width:90%;z-index:9}
 #toast.show{opacity:1}
@@ -84,6 +88,7 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
   <main id="app"></main>
   <footer>© 2026 Netflix.inc · Pedidos por WhatsApp +57 304 549 7122</footer>
 </div>
+<a class="wa" id="wa" href="#" target="_blank" rel="noopener" aria-label="Escríbenos por WhatsApp"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0012.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 005.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 00-3.48-8.413Z"/></svg></a>
 <div id="toast" role="status"></div>
 <script>
 const $ = s => document.querySelector(s);
@@ -112,6 +117,15 @@ const total = () => cart.reduce((t, i) => t + price(i.id, i.plan) * i.qty, 0);
 const months = m => m + (m > 1 ? ' meses' : ' mes');
 const itemsTxt = it => it.map(i => `${svc(i.id).name} ${months(cat.plans[i.plan])} ×${i.qty}`).join(', ');
 const WA = '573045497122'; // tu WhatsApp con código de país, sin +
+const expiry = (o, d) => {
+  if (!d.expires) return null;
+  const ex = new Date(d.expires), days = Math.ceil((ex - Date.now()) / 864e5);
+  const date = ex.toLocaleDateString('es-CO', { day: 'numeric', month: 'short', year: 'numeric' });
+  const txt = days < 0 ? 'Vencido el ' + date : days <= 7 ? `Vence en ${days} día${days === 1 ? '' : 's'} (${date})` : 'Vence el ' + date;
+  const msg = encodeURIComponent(`Hola, quiero renovar mi ${d.name} del pedido #${o.id} (${days < 0 ? 'venció' : 'vence'} el ${date}).`);
+  return h('div', { class: 'exp' }, h('span', { class: 'badge' + (days < 0 ? ' rejected' : days <= 7 ? '' : ' paid') }, txt),
+    h('a', { class: 'add', href: 'https://wa.me/' + WA + '?text=' + msg, target: '_blank', rel: 'noopener', style: 'text-decoration:none;padding:6px 14px;font-size:14px' }, 'Renovar por WhatsApp'));
+};
 const waLink = o => 'https://wa.me/' + WA + '?text=' + encodeURIComponent(`Hola, hice el pedido #${o.id}: ${itemsTxt(o.items)}. Total: ${fmt(o.total)}. Te envío la captura de mi pago.`);
 
 function nav() {
@@ -187,7 +201,7 @@ async function account() {
     h('p', { class: 'muted' }, itemsTxt(o.items) + ' — ' + fmt(o.total)),
     o.status === 'pending' ? h('a', { class: 'add', href: waLink(o), target: '_blank', rel: 'noopener', style: 'text-decoration:none;text-align:center' }, 'Enviar captura de pago por WhatsApp') : null,
     (o.delivered || []).map(d => h('div', { class: 'cred' }, h('b', {}, d.name + ' · ' + months(d.months)),
-      h('div', {}, 'Usuario: ', h('code', {}, d.login)), h('div', {}, 'Clave: ', h('code', {}, d.secret)))))) : h('p', { class: 'muted' }, 'Todavía no tienes pedidos.'));
+      h('div', {}, 'Usuario: ', h('code', {}, d.login)), h('div', {}, 'Clave: ', h('code', {}, d.secret)), expiry(o, d))))) : h('p', { class: 'muted' }, 'Todavía no tienes pedidos.'));
 }
 
 async function admin() {
@@ -212,6 +226,7 @@ async function route() {
     if (r === '#/entrar') login(); else if (r === '#/cuenta') await account(); else if (r === '#/admin') await admin(); else shop2();
   } catch (e) { toast(e.message); }
 }
+$('#wa').href = 'https://wa.me/' + WA + '?text=' + encodeURIComponent('Hola, quiero información sobre sus servicios de streaming.');
 (async () => { try { me = await api('/me'); } catch { me = null; } route(); addEventListener('hashchange', route); })();
 </script>
 </body>
