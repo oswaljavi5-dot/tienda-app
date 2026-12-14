@@ -229,6 +229,17 @@ async function account() {
   if (cat.wompi && orders.some(o => o.status === 'pending')) setTimeout(() => { if (location.hash === '#/cuenta') route(); }, 8000);
 }
 
+function pricesBox() {
+  return h('div', { class: 'box' }, h('h2', {}, 'Precios'),
+    h('p', { class: 'muted' }, 'Cambia los valores y pulsa Guardar. Se aplica a los pedidos nuevos; los que ya están creados mantienen su precio.'),
+    cat.services.map(s => {
+      const ins = s.prices.map((p, i) => h('input', { type: 'number', inputmode: 'numeric', min: '1000', step: '500', value: String(p), 'aria-label': s.name + ' ' + months(cat.plans[i]) }));
+      return h('div', { class: 'line col', style: 'width:100%' }, h('b', {}, s.name),
+        h('div', { style: `display:grid;grid-template-columns:repeat(${ins.length},1fr);gap:8px;width:100%` },
+          ins.map((inp, i) => h('label', { class: 'muted', style: 'font-size:13px' }, months(cat.plans[i]), inp))),
+        h('button', { class: 'add', onclick: guard(async () => { await api('/admin/prices', { id: s.id, prices: ins.map(x => Number(x.value)) }); toast('Precios de ' + s.name + ' guardados'); route(); }) }, 'Guardar'));
+    }));
+}
 async function admin() {
   if (!me || !me.admin) { location.hash = '#/'; return; }
   const d = await api('/admin/summary');
@@ -237,6 +248,7 @@ async function admin() {
   app(h('div', { class: 'box' }, h('h2', {}, 'Cargar stock'), sv, ta,
       h('button', { class: 'add', onclick: guard(async () => { const r = await api('/admin/accounts', { service: sv.value, lines: ta.value }); toast(r.added + ' cuentas cargadas'); route(); }) }, 'Cargar')),
     h('div', { class: 'box' }, h('h2', {}, 'Stock disponible'), cat.services.filter(s => !s.includes).map(s => h('div', { class: 'line' }, h('span', {}, s.name), h('b', {}, String(s.stock))))),
+    pricesBox(),
     h('div', { class: 'box' }, h('h2', {}, 'Pedidos por verificar'), d.pending.length ? d.pending.map(o => h('div', { class: 'line col' },
       h('b', {}, `#${o.id} · ${o.email} · ${fmt(o.total)}`), h('span', { class: 'muted' }, itemsTxt(o.items) + ' · ref: ' + (o.ref || '—')),
       h('div', { class: 'row' },

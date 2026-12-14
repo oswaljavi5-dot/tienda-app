@@ -43,6 +43,10 @@ const SERVICES = [
 ];
 // =====================================================================
 
+// Los precios que cambies desde el panel Admin se guardan en la base de datos y reemplazan a los de arriba.
+const PRICES = {};
+const pr = sv => PRICES[sv.id] || sv.prices;
+
 const url = process.env.DATABASE_URL || '';
 const pool = new Pool({ connectionString: url, ssl: /\.render\.com/.test(url) ? { rejectUnauthorized: false } : false });
 const app = express();
@@ -90,7 +94,7 @@ app.get('/api/me', auth, (req, res) => res.json({ email: req.u.email, admin: req
 app.get('/api/catalog', wrap(async (req, res) => {
   const { rows } = await pool.query("SELECT service,count(*)::int n FROM accounts WHERE status='available' GROUP BY service");
   const st = Object.fromEntries(rows.map(r => [r.service, r.n]));
-  res.json({ plans: PLANS, pay: PAY, wompi: WOMPI_ON, services: SERVICES.map(s => ({ ...s, stock: s.includes ? Math.min(...s.includes.map(id => st[id] || 0)) : (st[s.id] || 0) })) });
+  res.json({ plans: PLANS, pay: PAY, wompi: WOMPI_ON, services: SERVICES.map(s => ({ ...s, prices: pr(s), stock: s.includes ? Math.min(...s.includes.map(id => st[id] || 0)) : (st[s.id] || 0) })) });
 }));
 
 app.post('/api/orders', auth, wrap(async (req, res) => {
@@ -98,9 +102,9 @@ app.post('/api/orders', auth, wrap(async (req, res) => {
   const clean = []; let total = 0;
   for (const i of items) {
     const s = SERVICES.find(x => x.id === i.id), q = Number(i.qty), p = Number(i.plan);
-    if (!s || !Number.isInteger(q) || q < 1 || q > 5 || !Number.isInteger(p) || p < 0 || s.prices[p] == null)
+    if (!s || !Number.isInteger(q) || q < 1 || q > 5 || !Number.isInteger(p) || p < 0 || pr(s)[p] == null)
       return res.status(400).json({ error: 'Carrito inválido' });
-    clean.push({ id: s.id, plan: p, qty: q }); total += s.prices[p] * q; // el precio siempre se calcula aquí
+    clean.push({ id: s.id, plan: p, qty: q }); total += pr(s)[p] * q; // el precio siempre se calcula aquí
   }
   if (!clean.length) return res.status(400).json({ error: 'El carrito está vacío' });
   const ref = String(req.body.ref || '').slice(0, 80);
@@ -119,6 +123,16 @@ app.get('/api/admin/summary', auth, isAdmin, wrap(async (req, res) => {
   const { rows } = await pool.query(
     "SELECT o.id,o.items,o.total,o.ref,o.created,u.email FROM orders o JOIN users u ON u.id=o.user_id WHERE o.status='pending' ORDER BY o.id");
   res.json({ pending: rows });
+}));
+
+app.post('/api/admin/prices', auth, isAdmin, wrap(async (req, res) => {
+  const sv = SERVICES.find(x => x.id === req.body.id);
+  const arr = Array.isArray(req.body.prices) ? req.body.prices.map(Number) : [];
+  if (!sv || arr.length !== sv.prices.length || arr.some(n => !Number.isInteger(n) || n < 1000 || n > 5000000))
+    return res.status(400).json({ error: 'Precios inválidos: usa números enteros entre 1.000 y 5.000.000' });
+  await pool.query('INSERT INTO prices(service_id,prices) VALUES($1,$2) ON CONFLICT (service_id) DO UPDATE SET prices=$2', [sv.id, JSON.stringify(arr)]);
+  PRICES[sv.id] = arr;
+  res.json({ ok: 1 });
 }));
 
 app.post('/api/admin/accounts', auth, isAdmin, wrap(async (req, res) => {
@@ -219,6 +233,7 @@ app.get('/', (q, r) => r.sendFile(path.join(__dirname, 'index.html')));
   await pool.query(`
     CREATE TABLE IF NOT EXISTS users(id SERIAL PRIMARY KEY, email TEXT UNIQUE NOT NULL, pass TEXT NOT NULL, created TIMESTAMPTZ DEFAULT now());
     CREATE TABLE IF NOT EXISTS accounts(id SERIAL PRIMARY KEY, service TEXT NOT NULL, login TEXT NOT NULL, secret TEXT NOT NULL, status TEXT DEFAULT 'available', order_id INT);
+    CREATE TABLE IF NOT EXISTS prices(service_id TEXT PRIMARY KEY, prices JSONB NOT NULL);
     CREATE TABLE IF NOT EXISTS orders(id SERIAL PRIMARY KEY, user_id INT NOT NULL, items JSONB NOT NULL, total INT NOT NULL, ref TEXT, status TEXT DEFAULT 'pending', delivered JSONB, created TIMESTAMPTZ DEFAULT now());
   `);
   await pool.query('ALTER TABLE orders ADD COLUMN IF NOT EXISTS paid_at TIMESTAMPTZ');
@@ -229,5 +244,10 @@ app.get('/', (q, r) => r.sendFile(path.join(__dirname, 'index.html')));
   for (const a of plain) await pool.query('UPDATE accounts SET login=$1,secret=$2 WHERE id=$3', [enc(dec(a.login)), enc(dec(a.secret)), a.id]);
   const { rows: old } = await pool.query("SELECT id,delivered FROM orders WHERE jsonb_typeof(delivered)='array'");
   for (const o of old) await pool.query('UPDATE orders SET delivered=$1 WHERE id=$2', [JSON.stringify({ e: enc(JSON.stringify(o.delivered)) }), o.id]);
+  const { rows: saved } = await pool.query('SELECT service_id,prices FROM prices');
+  for (const r of saved) {
+    const sv = SERVICES.find(x => x.id === r.service_id);
+    if (sv && Array.isArray(r.prices) && r.prices.length === sv.prices.length) PRICES[sv.id] = r.prices.map(Number);
+  }
   app.listen(process.env.PORT || 3000, () => console.log('Tienda lista'));
 })().catch(e => { console.error(e); process.exit(1); });
