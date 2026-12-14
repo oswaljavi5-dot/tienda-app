@@ -117,7 +117,7 @@ const svc = id => cat.services.find(s => s.id === id);
 const price = (id, p) => svc(id).prices[p];
 const total = () => cart.reduce((t, i) => t + price(i.id, i.plan) * i.qty, 0);
 const months = m => m + (m > 1 ? ' meses' : ' mes');
-const itemsTxt = it => it.map(i => `${svc(i.id).name} ${months(cat.plans[i.plan])} ×${i.qty}`).join(', ');
+const itemsTxt = it => it.map(i => `${svc(i.id).name} ${months(cat.plans[i.plan])} (${i.qty} ${i.qty === 1 ? 'unidad' : 'unidades'})`).join(', ');
 const WA = '573045497122'; // tu WhatsApp con código de país, sin +
 const expiry = (o, d) => {
   if (!d.expires) return null;
@@ -147,6 +147,7 @@ function card(s) {
   return h('div', { class: 'card' + (combo ? ' combo' : ''), style: combo ? `--c:${combo.c1};--c2:${combo.c2}` : '--c:' + s.color },
     h('div', { class: 'top' }, h('div', { class: 'chip' + (combo ? ' sm' : ''), style: 'background:' + (combo ? `linear-gradient(135deg,${combo.c1},${combo.c2})` : s.color) }, combo ? combo.tag : s.name[0]),
       h('div', {}, h('h3', {}, s.name), h('small', { class: 'muted' }, s.stock > 0 ? s.stock + ' disponibles' : 'Agotado'))),
+    h('small', { class: 'muted' }, 'Elige el tiempo:'),
     h('div', { class: 'plans', style: `grid-template-columns:repeat(${s.prices.length},1fr)` },
       s.prices.map((_, i) => h('button', { 'aria-pressed': String(p === i), onclick: () => { sel[s.id] = i; shop2(); } }, months(cat.plans[i])))),
     save > 0 ? h('div', { class: 'badge paid', style: 'align-self:flex-start' }, 'Ahorras ' + fmt(save)) : null,
@@ -178,10 +179,15 @@ const shop2 = () => app(
 function cartBox() {
   if (!cart.length) return h('div', { class: 'box' }, h('h2', {}, 'Tu carrito'), h('p', { class: 'muted' }, 'Aún no has agregado nada.'));
   return h('div', { class: 'box' }, h('h2', {}, 'Tu carrito'),
-    cart.map(i => h('div', { class: 'line' },
-      h('span', {}, `${svc(i.id).name} · ${months(cat.plans[i.plan])} ×${i.qty}`), h('b', {}, fmt(price(i.id, i.plan) * i.qty)),
-      h('span', {}, h('button', { class: 'x', onclick: () => { i.qty--; if (i.qty < 1) cart = cart.filter(z => z !== i); save_(); shop2(); } }, '−'),
-        h('button', { class: 'x', onclick: () => { if (i.qty < 5) i.qty++; save_(); shop2(); } }, '+')))),
+    cart.map(i => h('div', { class: 'line col', style: 'width:100%' },
+      h('div', { class: 'row', style: 'width:100%;border:0;padding:0' }, h('b', {}, svc(i.id).name), h('b', {}, fmt(price(i.id, i.plan) * i.qty))),
+      h('span', { class: 'muted' }, `Plan de ${months(cat.plans[i.plan])} · ${fmt(price(i.id, i.plan))} c/u`),
+      h('div', { class: 'row', style: 'width:100%;border:0;padding:0' },
+        h('span', {},
+          h('button', { class: 'x', 'aria-label': 'Quitar una unidad', onclick: () => { i.qty--; if (i.qty < 1) cart = cart.filter(z => z !== i); save_(); shop2(); } }, '−'),
+          h('b', { style: 'display:inline-block;min-width:92px;text-align:center' }, `${i.qty} ${i.qty === 1 ? 'unidad' : 'unidades'}`),
+          h('button', { class: 'x', 'aria-label': 'Agregar una unidad', onclick: () => { if (i.qty < 5) { i.qty++; save_(); shop2(); } else toast('Máximo 5 unidades por pedido'); } }, '+')),
+        h('button', { class: 'x', style: 'width:auto;padding:0 10px', onclick: () => { cart = cart.filter(z => z !== i); save_(); shop2(); } }, 'Quitar')))),
     h('div', { class: 'tot' }, 'Total', h('b', {}, fmt(total()))),
     h('p', { class: 'muted' }, cat.wompi ? 'Pago seguro con Wompi: tarjeta, PSE, Nequi y más. Tu servicio se entrega automáticamente al aprobarse el pago.' : cat.pay),
     cat.wompi ? h('button', { class: 'add wide', onclick: guard(async () => {
