@@ -72,6 +72,8 @@ code{font-size:15px;word-break:break-all}
 .steps b{font:800 20px 'Bricolage Grotesque',sans-serif;color:var(--ink)}
 .fab{position:fixed;left:16px;right:16px;bottom:calc(16px + env(safe-area-inset-bottom,0px));z-index:5;border:0;border-radius:16px;padding:15px;font:700 16px 'DM Sans',sans-serif;background:var(--acc);color:var(--acc-ink);box-shadow:0 12px 30px -8px rgba(232,65,47,.6)}
 @media(min-width:960px){.fab{display:none}}
+.card.combo::before{background:linear-gradient(135deg,var(--c),var(--c2))}
+.chip.sm{font-size:16px;letter-spacing:-.02em}
 .exp{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:8px}
 .wa{position:fixed;right:16px;bottom:calc(84px + env(safe-area-inset-bottom,0px));width:56px;height:56px;border-radius:50%;background:#25D366;display:grid;place-items:center;box-shadow:0 8px 24px -6px rgba(0,0,0,.45);z-index:6;transition:transform .15s}
 .wa:hover{transform:scale(1.07)}.wa svg{width:30px;height:30px;fill:#fff}
@@ -108,7 +110,7 @@ const api = async (p, body) => {
 };
 let me = null, cat = null, cart = [], sel = {};
 try { cart = JSON.parse(localStorage.getItem('cart') || '[]'); } catch {}
-const save = () => { try { localStorage.setItem('cart', JSON.stringify(cart)); } catch {} };
+const save_ = () => { try { localStorage.setItem('cart', JSON.stringify(cart)); } catch {} };
 const toast = m => { const t = $('#toast'); t.textContent = m; t.className = 'show'; setTimeout(() => t.className = '', 3500); };
 const guard = f => async (...a) => { try { await f(...a); } catch (e) { toast(e.message); } };
 const svc = id => cat.services.find(s => s.id === id);
@@ -138,18 +140,25 @@ function nav() {
   $('#nav').replaceChildren(...links);
 }
 
+const comboInfo = s => { const inc = s.includes.map(svc); return { c1: inc[0].color, c2: inc[1].color, tag: inc.map(x => x.name[0]).join('+') }; };
+function card(s) {
+  const p = sel[s.id] ?? 0, combo = s.includes ? comboInfo(s) : null;
+  const save = combo ? s.includes.reduce((t, id) => t + svc(id).prices[p], 0) - s.prices[p] : 0;
+  return h('div', { class: 'card' + (combo ? ' combo' : ''), style: combo ? `--c:${combo.c1};--c2:${combo.c2}` : '--c:' + s.color },
+    h('div', { class: 'top' }, h('div', { class: 'chip' + (combo ? ' sm' : ''), style: 'background:' + (combo ? `linear-gradient(135deg,${combo.c1},${combo.c2})` : s.color) }, combo ? combo.tag : s.name[0]),
+      h('div', {}, h('h3', {}, s.name), h('small', { class: 'muted' }, s.stock > 0 ? s.stock + ' disponibles' : 'Agotado'))),
+    h('div', { class: 'plans', style: `grid-template-columns:repeat(${s.prices.length},1fr)` },
+      s.prices.map((_, i) => h('button', { 'aria-pressed': String(p === i), onclick: () => { sel[s.id] = i; shop2(); } }, months(cat.plans[i])))),
+    save > 0 ? h('div', { class: 'badge paid', style: 'align-self:flex-start' }, 'Ahorras ' + fmt(save)) : null,
+    h('div', { class: 'row' }, h('div', { class: 'price' }, fmt(s.prices[p])),
+      h('button', { class: 'add', disabled: s.stock < 1, onclick: () => { const i = cart.find(x => x.id === s.id && x.plan === p); i ? i.qty++ : cart.push({ id: s.id, plan: p, qty: 1 }); save_(); shop2(); } }, 'Agregar')));
+}
 function shop() {
-  const grid = h('div', { class: 'grid' }, cat.services.map(s => {
-    const p = sel[s.id] ?? 0;
-    return h('div', { class: 'card', style: '--c:' + s.color },
-      h('div', { class: 'top' }, h('div', { class: 'chip', style: 'background:' + s.color }, s.name[0]),
-        h('div', {}, h('h3', {}, s.name), h('small', { class: 'muted' }, s.stock > 0 ? s.stock + ' disponibles' : 'Agotado'))),
-      h('div', { class: 'plans', style: `grid-template-columns:repeat(${s.prices.length},1fr)` },
-        s.prices.map((_, i) => h('button', { 'aria-pressed': String(p === i), onclick: () => { sel[s.id] = i; shop2(); } }, months(cat.plans[i])))),
-      h('div', { class: 'row' }, h('div', { class: 'price' }, fmt(s.prices[p])),
-        h('button', { class: 'add', disabled: s.stock < 1, onclick: () => { const i = cart.find(x => x.id === s.id && x.plan === p); i ? i.qty++ : cart.push({ id: s.id, plan: p, qty: 1 }); save(); shop2(); } }, 'Agregar')));
-  }));
-  return h('div', { class: 'layout' }, grid, h('div', { id: 'cartbox', class: 'side' }, cartBox()));
+  const single = cat.services.filter(s => !s.includes), combos = cat.services.filter(s => s.includes);
+  return h('div', { class: 'layout' },
+    h('div', {}, h('div', { class: 'grid' }, single.map(s => card(s))),
+      combos.length ? [h('h2', { class: 'sec' }, 'Combos con descuento'), h('div', { class: 'grid' }, combos.map(s => card(s)))] : null),
+    h('div', { id: 'cartbox', class: 'side' }, cartBox()));
 }
 const shop2 = () => app(
   h('section', { class: 'hero' },
@@ -159,7 +168,7 @@ const shop2 = () => app(
     h('h1', {}, 'Todo tu entretenimiento. ', h('span', {}, 'Una sola tienda.')),
     h('p', { class: 'sub' }, 'Elige tu plataforma, paga por WhatsApp y recibe tu usuario y clave en tu cuenta.'),
     h('ul', { class: 'chips' }, ['Entrega rápida', 'Soporte por WhatsApp', 'Pago en pesos'].map(t => h('li', {}, t))))),
-  h('div', { class: 'marquee', 'aria-hidden': 'true' }, h('div', {}, [...cat.services, ...cat.services].map(s => h('span', {}, s.name)))),
+  h('div', { class: 'marquee', 'aria-hidden': 'true' }, h('div', {}, [...cat.services.filter(s => !s.includes), ...cat.services.filter(s => !s.includes)].map(s => h('span', {}, s.name)))),
   h('h2', { class: 'sec' }, 'Elige tu plataforma'),
   shop(),
   h('h2', { class: 'sec' }, 'Así de fácil'),
@@ -171,14 +180,14 @@ function cartBox() {
   return h('div', { class: 'box' }, h('h2', {}, 'Tu carrito'),
     cart.map(i => h('div', { class: 'line' },
       h('span', {}, `${svc(i.id).name} · ${months(cat.plans[i.plan])} ×${i.qty}`), h('b', {}, fmt(price(i.id, i.plan) * i.qty)),
-      h('span', {}, h('button', { class: 'x', onclick: () => { i.qty--; if (i.qty < 1) cart = cart.filter(z => z !== i); save(); shop2(); } }, '−'),
-        h('button', { class: 'x', onclick: () => { if (i.qty < 5) i.qty++; save(); shop2(); } }, '+')))),
+      h('span', {}, h('button', { class: 'x', onclick: () => { i.qty--; if (i.qty < 1) cart = cart.filter(z => z !== i); save_(); shop2(); } }, '−'),
+        h('button', { class: 'x', onclick: () => { if (i.qty < 5) i.qty++; save_(); shop2(); } }, '+')))),
     h('div', { class: 'tot' }, 'Total', h('b', {}, fmt(total()))),
     h('p', { class: 'muted' }, cat.wompi ? 'Pago seguro con Wompi: tarjeta, PSE, Nequi y más. Tu servicio se entrega automáticamente al aprobarse el pago.' : cat.pay),
     cat.wompi ? h('button', { class: 'add wide', onclick: guard(async () => {
       if (!me) { location.hash = '#/entrar'; return; }
       const { id } = await api('/orders', { items: cart, ref: '' });
-      cart = []; save();
+      cart = []; save_();
       const { url } = await api(`/orders/${id}/pay`, {});
       location.assign(url);
     }) }, 'Pagar en línea') : null,
@@ -186,7 +195,7 @@ function cartBox() {
       if (!me) { location.hash = '#/entrar'; return; }
       const { id } = await api('/orders', { items: cart, ref: '' });
       const order = { id, items: cart, total: total() };
-      cart = []; save();
+      cart = []; save_();
       location.assign(waLink(order));
     }) }, cat.wompi ? 'Prefiero pagar por WhatsApp' : 'Pedir y enviar pago por WhatsApp'));
 }
@@ -209,7 +218,7 @@ async function account() {
     o.status === 'pending' ? h('div', { class: 'exp' },
       cat.wompi ? h('button', { class: 'add', onclick: guard(async () => { const { url } = await api(`/orders/${o.id}/pay`, {}); location.assign(url); }) }, 'Pagar en línea') : null,
       h('a', { class: 'add on', href: waLink(o), target: '_blank', rel: 'noopener', style: 'text-decoration:none' }, 'Enviar captura por WhatsApp')) : null,
-    (o.delivered || []).map(d => h('div', { class: 'cred' }, h('b', {}, d.name + ' · ' + months(d.months)),
+    (o.delivered || []).map(d => h('div', { class: 'cred' }, h('b', {}, d.name + ' · ' + months(d.months)), d.combo ? h('small', { class: 'muted' }, '  ' + d.combo) : null,
       h('div', {}, 'Usuario: ', h('code', {}, d.login)), h('div', {}, 'Clave: ', h('code', {}, d.secret)), d.profile ? h('div', {}, 'Perfil: ', h('code', {}, d.profile)) : null, d.pin ? h('div', {}, 'PIN: ', h('code', {}, d.pin)) : null, expiry(o, d))))) : h('p', { class: 'muted' }, 'Todavía no tienes pedidos.'));
   if (cat.wompi && orders.some(o => o.status === 'pending')) setTimeout(() => { if (location.hash === '#/cuenta') route(); }, 8000);
 }
@@ -217,11 +226,11 @@ async function account() {
 async function admin() {
   if (!me || !me.admin) { location.hash = '#/'; return; }
   const d = await api('/admin/summary');
-  const sv = h('select', {}, cat.services.map(s => h('option', { value: s.id }, s.name)));
+  const sv = h('select', {}, cat.services.filter(s => !s.includes).map(s => h('option', { value: s.id }, s.name)));
   const ta = h('textarea', { rows: '5', placeholder: 'usuario:clave | perfil | pin  (una cuenta por línea; perfil y pin son opcionales)\nEjemplo: correo@mail.com:clave123 | Perfil 2 | 4821' });
   app(h('div', { class: 'box' }, h('h2', {}, 'Cargar stock'), sv, ta,
       h('button', { class: 'add', onclick: guard(async () => { const r = await api('/admin/accounts', { service: sv.value, lines: ta.value }); toast(r.added + ' cuentas cargadas'); route(); }) }, 'Cargar')),
-    h('div', { class: 'box' }, h('h2', {}, 'Stock disponible'), cat.services.map(s => h('div', { class: 'line' }, h('span', {}, s.name), h('b', {}, String(s.stock))))),
+    h('div', { class: 'box' }, h('h2', {}, 'Stock disponible'), cat.services.filter(s => !s.includes).map(s => h('div', { class: 'line' }, h('span', {}, s.name), h('b', {}, String(s.stock))))),
     h('div', { class: 'box' }, h('h2', {}, 'Pedidos por verificar'), d.pending.length ? d.pending.map(o => h('div', { class: 'line col' },
       h('b', {}, `#${o.id} · ${o.email} · ${fmt(o.total)}`), h('span', { class: 'muted' }, itemsTxt(o.items) + ' · ref: ' + (o.ref || '—')),
       h('div', { class: 'row' },

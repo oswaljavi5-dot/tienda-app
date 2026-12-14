@@ -34,7 +34,12 @@ const SERVICES = [
   { id: 'max', name: 'Max', color: '#5B2EC7', prices: [10000, 27000, 54000] },
   { id: 'prime', name: 'Prime Video', color: '#0F8FD6', prices: [10000, 27000, 54000] },
   { id: 'spotify', name: 'Spotify', color: '#1FA855', prices: [13000, 35000, 72000] },
-  { id: 'youtube', name: 'YouTube Premium', color: '#E02B2B', prices: [15000, 40000] }
+  { id: 'youtube', name: 'YouTube Premium', color: '#E02B2B', prices: [15000, 40000] },
+  // COMBOS: al venderse, se toma 1 cuenta del stock de cada plataforma incluida.
+  // Precios de ejemplo: cámbialos por los tuyos (1, 3 y 6 meses).
+  { id: 'netflix-prime', name: 'Netflix + Prime Video', includes: ['netflix', 'prime'], prices: [22000, 62000, 121000] },
+  { id: 'netflix-disney', name: 'Netflix + Disney+', includes: ['netflix', 'disney'], prices: [22000, 62000, 121000] },
+  { id: 'netflix-max', name: 'Netflix + Max', includes: ['netflix', 'max'], prices: [22000, 62000, 121000] }
 ];
 // =====================================================================
 
@@ -85,7 +90,7 @@ app.get('/api/me', auth, (req, res) => res.json({ email: req.u.email, admin: req
 app.get('/api/catalog', wrap(async (req, res) => {
   const { rows } = await pool.query("SELECT service,count(*)::int n FROM accounts WHERE status='available' GROUP BY service");
   const st = Object.fromEntries(rows.map(r => [r.service, r.n]));
-  res.json({ plans: PLANS, pay: PAY, wompi: WOMPI_ON, services: SERVICES.map(s => ({ ...s, stock: st[s.id] || 0 })) });
+  res.json({ plans: PLANS, pay: PAY, wompi: WOMPI_ON, services: SERVICES.map(s => ({ ...s, stock: s.includes ? Math.min(...s.includes.map(id => st[id] || 0)) : (st[s.id] || 0) })) });
 }));
 
 app.post('/api/orders', auth, wrap(async (req, res) => {
@@ -117,7 +122,7 @@ app.get('/api/admin/summary', auth, isAdmin, wrap(async (req, res) => {
 }));
 
 app.post('/api/admin/accounts', auth, isAdmin, wrap(async (req, res) => {
-  const svc = SERVICES.find(s => s.id === req.body.service);
+  const svc = SERVICES.find(s => s.id === req.body.service && !s.includes);
   if (!svc) return res.status(400).json({ error: 'Servicio inválido' });
   const lines = String(req.body.lines || '').split('\n').map(l => l.trim()).filter(Boolean).slice(0, 500);
   let added = 0;
@@ -139,14 +144,20 @@ async function approveOrder(id) {
     const { rows: [o] } = await c.query("SELECT * FROM orders WHERE id=$1 AND status='pending' FOR UPDATE", [id]);
     if (!o) { await c.query('ROLLBACK'); return { status: 404, error: 'Pedido no encontrado o ya procesado' }; }
     const out = [];
-    for (const i of o.items) {
+    // un combo se convierte en una cuenta de cada plataforma que incluye
+    const parts = [];
+    for (const it of o.items) {
+      const sv = SERVICES.find(x => x.id === it.id);
+      for (const pid of (sv.includes || [sv.id])) parts.push({ id: pid, plan: it.plan, qty: it.qty, combo: sv.includes ? sv.name : '' });
+    }
+    for (const i of parts) {
       const s = SERVICES.find(x => x.id === i.id);
       const { rows } = await c.query("SELECT id,login,secret,profile,pin FROM accounts WHERE service=$1 AND status='available' ORDER BY id LIMIT $2 FOR UPDATE SKIP LOCKED", [i.id, i.qty]);
       if (rows.length < i.qty) { await c.query('ROLLBACK'); return { status: 409, error: 'Stock insuficiente de ' + s.name }; }
       for (const a of rows) {
         await c.query("UPDATE accounts SET status='sold',order_id=$1 WHERE id=$2", [o.id, a.id]);
         const ex = new Date(); ex.setMonth(ex.getMonth() + PLANS[i.plan]);
-        out.push({ name: s.name, months: PLANS[i.plan], login: dec(a.login), secret: dec(a.secret), profile: a.profile ? dec(a.profile) : '', pin: a.pin ? dec(a.pin) : '', expires: ex.toISOString() });
+        out.push({ name: s.name, combo: i.combo || '', months: PLANS[i.plan], login: dec(a.login), secret: dec(a.secret), profile: a.profile ? dec(a.profile) : '', pin: a.pin ? dec(a.pin) : '', expires: ex.toISOString() });
       }
     }
     await c.query("UPDATE orders SET status='paid',paid_at=now(),delivered=$1 WHERE id=$2", [JSON.stringify({ e: enc(JSON.stringify(out)) }), o.id]);
