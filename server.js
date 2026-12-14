@@ -6,6 +6,10 @@ const ADMIN = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
 const PAY = process.env.PAY_INFO || 'Escríbenos por WhatsApp para coordinar el pago.';
 if (!SECRET) { console.error('Falta la variable JWT_SECRET'); process.exit(1); }
 
+// Wompi (pagos en línea). Se configuran como variables en Render.
+const WP = process.env.WOMPI_PUBLIC_KEY, WI = process.env.WOMPI_INTEGRITY_SECRET, WE = process.env.WOMPI_EVENTS_SECRET;
+const WOMPI_ON = !!(WP && WI && WE);
+
 // Cifrado AES-256-GCM de usuarios y claves guardados (ENC_KEY = 64 caracteres hexadecimales)
 const crypto = require('crypto');
 const KEY = process.env.ENC_KEY ? Buffer.from(process.env.ENC_KEY, 'hex') : null;
@@ -81,7 +85,7 @@ app.get('/api/me', auth, (req, res) => res.json({ email: req.u.email, admin: req
 app.get('/api/catalog', wrap(async (req, res) => {
   const { rows } = await pool.query("SELECT service,count(*)::int n FROM accounts WHERE status='available' GROUP BY service");
   const st = Object.fromEntries(rows.map(r => [r.service, r.n]));
-  res.json({ plans: PLANS, pay: PAY, services: SERVICES.map(s => ({ ...s, stock: st[s.id] || 0 })) });
+  res.json({ plans: PLANS, pay: PAY, wompi: WOMPI_ON, services: SERVICES.map(s => ({ ...s, stock: st[s.id] || 0 })) });
 }));
 
 app.post('/api/orders', auth, wrap(async (req, res) => {
@@ -128,18 +132,17 @@ app.post('/api/admin/accounts', auth, isAdmin, wrap(async (req, res) => {
   res.json({ added });
 }));
 
-app.post('/api/admin/orders/:id/approve', auth, isAdmin, wrap(async (req, res) => {
-  const id = Number(req.params.id); if (!Number.isInteger(id)) return res.status(400).json({ error: 'Pedido inválido' });
+async function approveOrder(id) {
   const c = await pool.connect();
   try {
     await c.query('BEGIN');
     const { rows: [o] } = await c.query("SELECT * FROM orders WHERE id=$1 AND status='pending' FOR UPDATE", [id]);
-    if (!o) { await c.query('ROLLBACK'); return res.status(404).json({ error: 'Pedido no encontrado o ya procesado' }); }
+    if (!o) { await c.query('ROLLBACK'); return { status: 404, error: 'Pedido no encontrado o ya procesado' }; }
     const out = [];
     for (const i of o.items) {
       const s = SERVICES.find(x => x.id === i.id);
       const { rows } = await c.query("SELECT id,login,secret,profile,pin FROM accounts WHERE service=$1 AND status='available' ORDER BY id LIMIT $2 FOR UPDATE SKIP LOCKED", [i.id, i.qty]);
-      if (rows.length < i.qty) { await c.query('ROLLBACK'); return res.status(409).json({ error: 'Stock insuficiente de ' + s.name }); }
+      if (rows.length < i.qty) { await c.query('ROLLBACK'); return { status: 409, error: 'Stock insuficiente de ' + s.name }; }
       for (const a of rows) {
         await c.query("UPDATE accounts SET status='sold',order_id=$1 WHERE id=$2", [o.id, a.id]);
         const ex = new Date(); ex.setMonth(ex.getMonth() + PLANS[i.plan]);
@@ -147,8 +150,51 @@ app.post('/api/admin/orders/:id/approve', auth, isAdmin, wrap(async (req, res) =
       }
     }
     await c.query("UPDATE orders SET status='paid',paid_at=now(),delivered=$1 WHERE id=$2", [JSON.stringify({ e: enc(JSON.stringify(out)) }), o.id]);
-    await c.query('COMMIT'); res.json({ ok: 1 });
+    await c.query('COMMIT'); return { ok: 1 };
   } catch (e) { await c.query('ROLLBACK').catch(() => {}); throw e; } finally { c.release(); }
+}
+
+app.post('/api/admin/orders/:id/approve', auth, isAdmin, wrap(async (req, res) => {
+  const id = Number(req.params.id); if (!Number.isInteger(id)) return res.status(400).json({ error: 'Pedido inválido' });
+  const r = await approveOrder(id);
+  r.error ? res.status(r.status).json({ error: r.error }) : res.json({ ok: 1 });
+}));
+
+// ---- Pago en línea con Wompi ----
+app.post('/api/orders/:id/pay', auth, wrap(async (req, res) => {
+  if (!WOMPI_ON) return res.status(503).json({ error: 'El pago en línea no está disponible' });
+  const { rows: [o] } = await pool.query("SELECT id,total FROM orders WHERE id=$1 AND user_id=$2 AND status='pending'", [Number(req.params.id), req.u.id]);
+  if (!o) return res.status(404).json({ error: 'Pedido no encontrado' });
+  const reference = `ord${o.id}t${Date.now()}`, cents = o.total * 100; // el monto sale siempre de la base de datos
+  const sig = crypto.createHash('sha256').update(reference + cents + 'COP' + WI).digest('hex');
+  const base = process.env.SITE_URL || `${req.protocol}://${req.get('host')}`;
+  const q = new URLSearchParams({ 'public-key': WP, currency: 'COP', 'amount-in-cents': String(cents), reference, 'signature:integrity': sig, 'redirect-url': base + '/pago-ok' });
+  res.json({ url: 'https://checkout.wompi.co/p/?' + q.toString() });
+}));
+app.get('/pago-ok', (q, r) => r.redirect('/#/cuenta'));
+
+app.post('/api/wompi/webhook', wrap(async (req, res) => {
+  const ev = req.body || {}, sig = ev.signature || {};
+  if (!WE || !sig.checksum || !Array.isArray(sig.properties)) return res.sendStatus(400);
+  const vals = sig.properties.map(p => String(p).split('.').reduce((o, k) => (o == null ? o : o[k]), ev.data));
+  const check = crypto.createHash('sha256').update(vals.join('') + ev.timestamp + WE).digest('hex').toUpperCase();
+  const got = String(sig.checksum).toUpperCase();
+  if (check.length !== got.length || !crypto.timingSafeEqual(Buffer.from(check), Buffer.from(got))) return res.sendStatus(401);
+  const t = ev.data && ev.data.transaction;
+  if (ev.event === 'transaction.updated' && t && t.status === 'APPROVED') {
+    const m = /^ord(\d+)t/.exec(t.reference || '');
+    if (m) {
+      const id = Number(m[1]);
+      const { rows: [o] } = await pool.query('SELECT total,status FROM orders WHERE id=$1', [id]);
+      if (o && o.status === 'pending' && t.currency === 'COP' && Number(t.amount_in_cents) === o.total * 100) {
+        const r = await approveOrder(id);
+        const note = r.error ? 'PAGADO EN WOMPI ' + t.id + ' (' + r.error + ')' : 'Wompi ' + t.id;
+        await pool.query('UPDATE orders SET ref=$1 WHERE id=$2', [note.slice(0, 80), id]);
+        if (r.error) console.error('Auto-aprobación pendiente, pedido', id, r.error);
+      }
+    }
+  }
+  res.sendStatus(200);
 }));
 
 app.post('/api/admin/orders/:id/reject', auth, isAdmin, wrap(async (req, res) => {

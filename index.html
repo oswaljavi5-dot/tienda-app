@@ -174,14 +174,21 @@ function cartBox() {
       h('span', {}, h('button', { class: 'x', onclick: () => { i.qty--; if (i.qty < 1) cart = cart.filter(z => z !== i); save(); shop2(); } }, '−'),
         h('button', { class: 'x', onclick: () => { if (i.qty < 5) i.qty++; save(); shop2(); } }, '+')))),
     h('div', { class: 'tot' }, 'Total', h('b', {}, fmt(total()))),
-    h('p', { class: 'muted' }, cat.pay),
-    h('button', { class: 'add wide', onclick: guard(async () => {
+    h('p', { class: 'muted' }, cat.wompi ? 'Pago seguro con Wompi: tarjeta, PSE, Nequi y más. Tu servicio se entrega automáticamente al aprobarse el pago.' : cat.pay),
+    cat.wompi ? h('button', { class: 'add wide', onclick: guard(async () => {
+      if (!me) { location.hash = '#/entrar'; return; }
+      const { id } = await api('/orders', { items: cart, ref: '' });
+      cart = []; save();
+      const { url } = await api(`/orders/${id}/pay`, {});
+      location.assign(url);
+    }) }, 'Pagar en línea') : null,
+    h('button', { class: cat.wompi ? 'add on wide' : 'add wide', onclick: guard(async () => {
       if (!me) { location.hash = '#/entrar'; return; }
       const { id } = await api('/orders', { items: cart, ref: '' });
       const order = { id, items: cart, total: total() };
       cart = []; save();
       location.assign(waLink(order));
-    }) }, 'Pedir y enviar pago por WhatsApp'));
+    }) }, cat.wompi ? 'Prefiero pagar por WhatsApp' : 'Pedir y enviar pago por WhatsApp'));
 }
 
 function login() {
@@ -199,9 +206,12 @@ async function account() {
   app(h('h2', {}, 'Mis pedidos'), orders.length ? orders.map(o => h('div', { class: 'box' },
     h('div', {}, h('b', {}, 'Pedido #' + o.id + ' '), h('span', { class: 'badge ' + o.status }, st[o.status])),
     h('p', { class: 'muted' }, itemsTxt(o.items) + ' — ' + fmt(o.total)),
-    o.status === 'pending' ? h('a', { class: 'add', href: waLink(o), target: '_blank', rel: 'noopener', style: 'text-decoration:none;text-align:center' }, 'Enviar captura de pago por WhatsApp') : null,
+    o.status === 'pending' ? h('div', { class: 'exp' },
+      cat.wompi ? h('button', { class: 'add', onclick: guard(async () => { const { url } = await api(`/orders/${o.id}/pay`, {}); location.assign(url); }) }, 'Pagar en línea') : null,
+      h('a', { class: 'add on', href: waLink(o), target: '_blank', rel: 'noopener', style: 'text-decoration:none' }, 'Enviar captura por WhatsApp')) : null,
     (o.delivered || []).map(d => h('div', { class: 'cred' }, h('b', {}, d.name + ' · ' + months(d.months)),
       h('div', {}, 'Usuario: ', h('code', {}, d.login)), h('div', {}, 'Clave: ', h('code', {}, d.secret)), d.profile ? h('div', {}, 'Perfil: ', h('code', {}, d.profile)) : null, d.pin ? h('div', {}, 'PIN: ', h('code', {}, d.pin)) : null, expiry(o, d))))) : h('p', { class: 'muted' }, 'Todavía no tienes pedidos.'));
+  if (cat.wompi && orders.some(o => o.status === 'pending')) setTimeout(() => { if (location.hash === '#/cuenta') route(); }, 8000);
 }
 
 async function admin() {
