@@ -113,9 +113,14 @@ try { cart = JSON.parse(localStorage.getItem('cart') || '[]'); } catch {}
 const save_ = () => { try { localStorage.setItem('cart', JSON.stringify(cart)); } catch {} };
 const toast = m => { const t = $('#toast'); t.textContent = m; t.className = 'show'; setTimeout(() => t.className = '', 3500); };
 const guard = f => async (...a) => { try { await f(...a); } catch (e) { toast(e.message); } };
-const svc = id => cat.services.find(s => s.id === id);
+const svc = id => cat.services.find(s => s.id === id) || { name: id, prices: [], color: '#888' };
 const price = (id, p) => svc(id).prices[p];
-const total = () => cart.reduce((t, i) => t + price(i.id, i.plan) * i.qty, 0);
+const calc = () => {
+  const sub = cart.reduce((t, i) => t + price(i.id, i.plan) * i.qty, 0), n = new Set(cart.map(i => i.id)).size;
+  const pct = n >= 2 ? cat.discount : 0;
+  return { sub, n, pct, total: pct ? Math.round(sub * (100 - pct) / 100 / 100) * 100 : sub };
+};
+const total = () => calc().total;
 const months = m => m + (m > 1 ? ' meses' : ' mes');
 const itemsTxt = it => it.map(i => `${svc(i.id).name} ${months(cat.plans[i.plan])} (${i.qty} ${i.qty === 1 ? 'unidad' : 'unidades'})`).join(', ');
 const WA = '573045497122'; // tu WhatsApp con código de país, sin +
@@ -171,6 +176,7 @@ const shop2 = () => app(
     h('ul', { class: 'chips' }, ['Entrega rápida', 'Soporte por WhatsApp', 'Pago en pesos'].map(t => h('li', {}, t))))),
   h('div', { class: 'marquee', 'aria-hidden': 'true' }, h('div', {}, [...cat.services.filter(s => !s.includes), ...cat.services.filter(s => !s.includes)].map(s => h('span', {}, s.name)))),
   h('h2', { class: 'sec' }, 'Elige tu plataforma'),
+  cat.discount > 0 ? h('p', { class: 'badge paid', style: 'display:inline-block;font-size:15px;padding:6px 16px;margin:0 0 14px' }, `Lleva 2 o más plataformas y ahorra ${cat.discount}%`) : null,
   shop(),
   h('h2', { class: 'sec' }, 'Así de fácil'),
   h('ol', { class: 'steps' }, [['Elige', 'Agrega tus servicios y el tiempo que quieras.'], ['Paga', 'Se abre WhatsApp con tu pedido y envías tu captura de pago.'], ['Disfruta', 'Verificamos y ves tu usuario y clave en Mi cuenta.']].map(([a, b]) => h('li', {}, h('b', {}, a), b))),
@@ -188,7 +194,11 @@ function cartBox() {
           h('b', { style: 'display:inline-block;min-width:92px;text-align:center' }, `${i.qty} ${i.qty === 1 ? 'unidad' : 'unidades'}`),
           h('button', { class: 'x', 'aria-label': 'Agregar una unidad', onclick: () => { if (i.qty < 5) { i.qty++; save_(); shop2(); } else toast('Máximo 5 unidades por pedido'); } }, '+')),
         h('button', { class: 'x', style: 'width:auto;padding:0 10px', onclick: () => { cart = cart.filter(z => z !== i); save_(); shop2(); } }, 'Quitar')))),
-    h('div', { class: 'tot' }, 'Total', h('b', {}, fmt(total()))),
+    (() => { const c = calc(); return [
+      c.pct ? h('div', { class: 'line', style: 'width:100%' }, h('span', {}, 'Subtotal'), h('span', {}, fmt(c.sub))) : null,
+      c.pct ? h('div', { class: 'line', style: 'width:100%;color:#1FA855' }, h('b', {}, `Descuento ${c.pct}% por varias plataformas`), h('b', {}, '−' + fmt(c.sub - c.total))) : null,
+      !c.pct && c.n === 1 && cat.discount > 0 ? h('p', { class: 'muted' }, `Agrega otra plataforma y ahorra ${cat.discount}% en todo tu pedido.`) : null,
+      h('div', { class: 'tot' }, 'Total', h('b', {}, fmt(c.total)))]; })(),
     h('p', { class: 'muted' }, cat.wompi ? 'Pago seguro con Wompi: tarjeta, PSE, Nequi y más. Tu servicio se entrega automáticamente al aprobarse el pago.' : cat.pay),
     cat.wompi ? h('button', { class: 'add wide', onclick: guard(async () => {
       if (!me) { location.hash = '#/entrar'; return; }
@@ -220,7 +230,7 @@ async function account() {
   const st = { pending: 'Pendiente de verificación', paid: 'Pagado', rejected: 'Rechazado' };
   app(h('h2', {}, 'Mis pedidos'), orders.length ? orders.map(o => h('div', { class: 'box' },
     h('div', {}, h('b', {}, 'Pedido #' + o.id + ' '), h('span', { class: 'badge ' + o.status }, st[o.status])),
-    h('p', { class: 'muted' }, itemsTxt(o.items) + ' — ' + fmt(o.total)),
+    h('p', { class: 'muted' }, itemsTxt(o.items) + ' — ' + fmt(o.total) + (o.disc ? ` (incluye ${o.disc}% de descuento)` : '')),
     o.status === 'pending' ? h('div', { class: 'exp' },
       cat.wompi ? h('button', { class: 'add', onclick: guard(async () => { const { url } = await api(`/orders/${o.id}/pay`, {}); location.assign(url); }) }, 'Pagar en línea') : null,
       h('a', { class: 'add on', href: waLink(o), target: '_blank', rel: 'noopener', style: 'text-decoration:none' }, 'Enviar captura por WhatsApp')) : null,
@@ -229,6 +239,23 @@ async function account() {
   if (cat.wompi && orders.some(o => o.status === 'pending')) setTimeout(() => { if (location.hash === '#/cuenta') route(); }, 8000);
 }
 
+function discountBox() {
+  const pct = h('input', { type: 'number', inputmode: 'numeric', min: '0', max: '50', value: String(cat.discount) });
+  return h('div', { class: 'box' }, h('h2', {}, 'Descuento por varias plataformas'),
+    h('p', { class: 'muted' }, 'Se aplica a todo el pedido cuando el cliente lleva 2 o más plataformas distintas. Pon 0 para quitarlo.'),
+    h('label', { class: 'muted', style: 'font-size:13px' }, 'Porcentaje (%)', pct),
+    h('button', { class: 'add', onclick: guard(async () => { await api('/admin/discount', { pct: Number(pct.value) }); toast('Descuento guardado'); route(); }) }, 'Guardar'));
+}
+function addProductBox() {
+  const name = h('input', { placeholder: 'Nombre (ej. Paramount+)', maxlength: '30' });
+  const color = h('input', { type: 'color', value: '#5B3DF5', style: 'height:44px;padding:4px' });
+  const ins = [1, 3, 6].map(m => h('input', { type: 'number', inputmode: 'numeric', min: '1000', step: '500', placeholder: months(m) + (m === 1 ? '' : ' (opcional)') }));
+  return h('div', { class: 'box' }, h('h2', {}, 'Agregar plataforma'),
+    h('p', { class: 'muted' }, 'Crea un producto nuevo con sus precios. Después carga sus cuentas en "Cargar stock".'),
+    name, h('label', { class: 'muted', style: 'font-size:13px' }, 'Color de la tarjeta', color),
+    h('div', { style: 'display:grid;grid-template-columns:repeat(3,1fr);gap:8px' }, ins),
+    h('button', { class: 'add', onclick: guard(async () => { await api('/admin/products', { name: name.value, color: color.value, prices: ins.map(x => x.value) }); toast('Plataforma agregada'); route(); }) }, 'Agregar plataforma'));
+}
 function pricesBox() {
   return h('div', { class: 'box' }, h('h2', {}, 'Precios'),
     h('p', { class: 'muted' }, 'Cambia los valores y pulsa Guardar. Se aplica a los pedidos nuevos; los que ya están creados mantienen su precio.'),
@@ -248,6 +275,8 @@ async function admin() {
   app(h('div', { class: 'box' }, h('h2', {}, 'Cargar stock'), sv, ta,
       h('button', { class: 'add', onclick: guard(async () => { const r = await api('/admin/accounts', { service: sv.value, lines: ta.value }); toast(r.added + ' cuentas cargadas'); route(); }) }, 'Cargar')),
     h('div', { class: 'box' }, h('h2', {}, 'Stock disponible'), cat.services.filter(s => !s.includes).map(s => h('div', { class: 'line' }, h('span', {}, s.name), h('b', {}, String(s.stock))))),
+    discountBox(),
+    addProductBox(),
     pricesBox(),
     h('div', { class: 'box' }, h('h2', {}, 'Pedidos por verificar'), d.pending.length ? d.pending.map(o => h('div', { class: 'line col' },
       h('b', {}, `#${o.id} · ${o.email} · ${fmt(o.total)}`), h('span', { class: 'muted' }, itemsTxt(o.items) + ' · ref: ' + (o.ref || '—')),

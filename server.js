@@ -35,17 +35,19 @@ const SERVICES = [
   { id: 'prime', name: 'Prime Video', color: '#0F8FD6', prices: [10000, 27000, 54000] },
   { id: 'spotify', name: 'Spotify', color: '#1FA855', prices: [13000, 35000, 72000] },
   { id: 'youtube', name: 'YouTube Premium', color: '#E02B2B', prices: [15000, 40000] },
-  // COMBOS: al venderse, se toma 1 cuenta del stock de cada plataforma incluida.
+  // (Combos antiguos, ocultos: ahora el descuento por varias plataformas es automático.)
+  // Al venderse, se toma 1 cuenta del stock de cada plataforma incluida.
   // Precios de ejemplo: cámbialos por los tuyos (1, 3 y 6 meses).
-  { id: 'netflix-prime', name: 'Netflix + Prime Video', includes: ['netflix', 'prime'], prices: [22000, 62000, 121000] },
-  { id: 'netflix-disney', name: 'Netflix + Disney+', includes: ['netflix', 'disney'], prices: [22000, 62000, 121000] },
-  { id: 'netflix-max', name: 'Netflix + Max', includes: ['netflix', 'max'], prices: [22000, 62000, 121000] }
+  { id: 'netflix-prime', name: 'Netflix + Prime Video', includes: ['netflix', 'prime'], hidden: true, prices: [22000, 62000, 121000] },
+  { id: 'netflix-disney', name: 'Netflix + Disney+', includes: ['netflix', 'disney'], hidden: true, prices: [22000, 62000, 121000] },
+  { id: 'netflix-max', name: 'Netflix + Max', includes: ['netflix', 'max'], hidden: true, prices: [22000, 62000, 121000] }
 ];
 // =====================================================================
 
 // Los precios que cambies desde el panel Admin se guardan en la base de datos y reemplazan a los de arriba.
 const PRICES = {};
 const pr = sv => PRICES[sv.id] || sv.prices;
+let DISC = 9; // % de descuento por llevar 2 o más plataformas (se cambia desde Admin)
 
 const url = process.env.DATABASE_URL || '';
 const pool = new Pool({ connectionString: url, ssl: /\.render\.com/.test(url) ? { rejectUnauthorized: false } : false });
@@ -94,7 +96,7 @@ app.get('/api/me', auth, (req, res) => res.json({ email: req.u.email, admin: req
 app.get('/api/catalog', wrap(async (req, res) => {
   const { rows } = await pool.query("SELECT service,count(*)::int n FROM accounts WHERE status='available' GROUP BY service");
   const st = Object.fromEntries(rows.map(r => [r.service, r.n]));
-  res.json({ plans: PLANS, pay: PAY, wompi: WOMPI_ON, services: SERVICES.map(s => ({ ...s, prices: pr(s), stock: s.includes ? Math.min(...s.includes.map(id => st[id] || 0)) : (st[s.id] || 0) })) });
+  res.json({ plans: PLANS, pay: PAY, wompi: WOMPI_ON, discount: DISC, services: SERVICES.filter(s => !s.hidden).map(s => ({ ...s, prices: pr(s), stock: s.includes ? Math.min(...s.includes.map(id => st[id] || 0)) : (st[s.id] || 0) })) });
 }));
 
 app.post('/api/orders', auth, wrap(async (req, res) => {
@@ -102,20 +104,23 @@ app.post('/api/orders', auth, wrap(async (req, res) => {
   const clean = []; let total = 0;
   for (const i of items) {
     const s = SERVICES.find(x => x.id === i.id), q = Number(i.qty), p = Number(i.plan);
-    if (!s || !Number.isInteger(q) || q < 1 || q > 5 || !Number.isInteger(p) || p < 0 || pr(s)[p] == null)
+    if (!s || s.hidden || !Number.isInteger(q) || q < 1 || q > 5 || !Number.isInteger(p) || p < 0 || pr(s)[p] == null)
       return res.status(400).json({ error: 'Carrito inválido' });
     clean.push({ id: s.id, plan: p, qty: q }); total += pr(s)[p] * q; // el precio siempre se calcula aquí
   }
   if (!clean.length) return res.status(400).json({ error: 'El carrito está vacío' });
+  // descuento automático: 2 o más plataformas distintas en el pedido
+  const disc = new Set(clean.map(i => i.id)).size >= 2 ? DISC : 0;
+  if (disc) total = Math.round(total * (100 - disc) / 100 / 100) * 100;
   const ref = String(req.body.ref || '').slice(0, 80);
-  const { rows: [o] } = await pool.query('INSERT INTO orders(user_id,items,total,ref) VALUES($1,$2,$3,$4) RETURNING id',
-    [req.u.id, JSON.stringify(clean), total, ref]);
+  const { rows: [o] } = await pool.query('INSERT INTO orders(user_id,items,total,ref,disc) VALUES($1,$2,$3,$4,$5) RETURNING id',
+    [req.u.id, JSON.stringify(clean), total, ref, disc]);
   res.json({ id: o.id });
 }));
 
 app.get('/api/orders', auth, wrap(async (req, res) => {
   const { rows } = await pool.query(
-    "SELECT id,items,total,status,created,CASE WHEN status='paid' THEN delivered END AS delivered FROM orders WHERE user_id=$1 ORDER BY id DESC", [req.u.id]);
+    "SELECT id,items,total,disc,status,created,CASE WHEN status='paid' THEN delivered END AS delivered FROM orders WHERE user_id=$1 ORDER BY id DESC", [req.u.id]);
   res.json({ orders: rows.map(o => ({ ...o, delivered: o.delivered ? (Array.isArray(o.delivered) ? o.delivered : JSON.parse(dec(o.delivered.e))) : null })) });
 }));
 
@@ -123,6 +128,26 @@ app.get('/api/admin/summary', auth, isAdmin, wrap(async (req, res) => {
   const { rows } = await pool.query(
     "SELECT o.id,o.items,o.total,o.ref,o.created,u.email FROM orders o JOIN users u ON u.id=o.user_id WHERE o.status='pending' ORDER BY o.id");
   res.json({ pending: rows });
+}));
+
+app.post('/api/admin/products', auth, isAdmin, wrap(async (req, res) => {
+  const name = String(req.body.name || '').trim().slice(0, 30), color = String(req.body.color || '');
+  const raw = Array.isArray(req.body.prices) ? req.body.prices.slice(0, 3) : [];
+  const prices = []; for (const v of raw) { if (v === '' || v == null) break; prices.push(Number(v)); }
+  if (name.length < 2 || !/^#[0-9a-fA-F]{6}$/.test(color) || !prices.length || prices.some(n => !Number.isInteger(n) || n < 1000 || n > 5000000))
+    return res.status(400).json({ error: 'Revisa el nombre, el color y los precios (enteros entre 1.000 y 5.000.000)' });
+  const base = name.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'producto';
+  let id = base, n = 2; while (SERVICES.find(x => x.id === id)) id = base + '-' + n++;
+  await pool.query('INSERT INTO products(id,name,color,prices) VALUES($1,$2,$3,$4)', [id, name, color, JSON.stringify(prices)]);
+  SERVICES.push({ id, name, color, prices, custom: true });
+  res.json({ id });
+}));
+
+app.post('/api/admin/discount', auth, isAdmin, wrap(async (req, res) => {
+  const pct = Number(req.body.pct);
+  if (!Number.isInteger(pct) || pct < 0 || pct > 50) return res.status(400).json({ error: 'Usa un número entero entre 0 y 50' });
+  await pool.query("INSERT INTO settings(k,v) VALUES('discount',$1) ON CONFLICT (k) DO UPDATE SET v=$1", [String(pct)]);
+  DISC = pct; res.json({ ok: 1 });
 }));
 
 app.post('/api/admin/prices', auth, isAdmin, wrap(async (req, res) => {
@@ -233,17 +258,24 @@ app.get('/', (q, r) => r.sendFile(path.join(__dirname, 'index.html')));
   await pool.query(`
     CREATE TABLE IF NOT EXISTS users(id SERIAL PRIMARY KEY, email TEXT UNIQUE NOT NULL, pass TEXT NOT NULL, created TIMESTAMPTZ DEFAULT now());
     CREATE TABLE IF NOT EXISTS accounts(id SERIAL PRIMARY KEY, service TEXT NOT NULL, login TEXT NOT NULL, secret TEXT NOT NULL, status TEXT DEFAULT 'available', order_id INT);
+    CREATE TABLE IF NOT EXISTS products(id TEXT PRIMARY KEY, name TEXT NOT NULL, color TEXT NOT NULL, prices JSONB NOT NULL, created TIMESTAMPTZ DEFAULT now());
+    CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS prices(service_id TEXT PRIMARY KEY, prices JSONB NOT NULL);
     CREATE TABLE IF NOT EXISTS orders(id SERIAL PRIMARY KEY, user_id INT NOT NULL, items JSONB NOT NULL, total INT NOT NULL, ref TEXT, status TEXT DEFAULT 'pending', delivered JSONB, created TIMESTAMPTZ DEFAULT now());
   `);
   await pool.query('ALTER TABLE orders ADD COLUMN IF NOT EXISTS paid_at TIMESTAMPTZ');
   await pool.query('ALTER TABLE accounts ADD COLUMN IF NOT EXISTS profile TEXT');
   await pool.query('ALTER TABLE accounts ADD COLUMN IF NOT EXISTS pin TEXT');
+  await pool.query('ALTER TABLE orders ADD COLUMN IF NOT EXISTS disc INT DEFAULT 0');
   // Cifra lo que haya quedado guardado sin cifrar de versiones anteriores
   const { rows: plain } = await pool.query("SELECT id,login,secret FROM accounts WHERE login NOT LIKE 'enc:%' OR secret NOT LIKE 'enc:%'");
   for (const a of plain) await pool.query('UPDATE accounts SET login=$1,secret=$2 WHERE id=$3', [enc(dec(a.login)), enc(dec(a.secret)), a.id]);
   const { rows: old } = await pool.query("SELECT id,delivered FROM orders WHERE jsonb_typeof(delivered)='array'");
   for (const o of old) await pool.query('UPDATE orders SET delivered=$1 WHERE id=$2', [JSON.stringify({ e: enc(JSON.stringify(o.delivered)) }), o.id]);
+  const { rows: prods } = await pool.query('SELECT id,name,color,prices FROM products ORDER BY created');
+  for (const r of prods) if (!SERVICES.find(x => x.id === r.id)) SERVICES.push({ id: r.id, name: r.name, color: r.color, prices: r.prices.map(Number), custom: true });
+  const { rows: [dset] } = await pool.query("SELECT v FROM settings WHERE k='discount'");
+  if (dset && Number.isInteger(Number(dset.v))) DISC = Number(dset.v);
   const { rows: saved } = await pool.query('SELECT service_id,prices FROM prices');
   for (const r of saved) {
     const sv = SERVICES.find(x => x.id === r.service_id);
